@@ -1,0 +1,11 @@
+{
+  "name": "desi-boys-radio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Desi Boys — ambient web radio for the Desi Boys Spotify playlist featuring Punjabi, Haryanvi, Desi Hip-Hop, and Bollywood highway tracks.",
+  "scripts": {
+    "dev": "npx --yes serve . -l 4173",
+    "start": "npx --yes serve . -l 4173"
+  }
+}

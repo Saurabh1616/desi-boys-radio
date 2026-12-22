@@ -1,0 +1,17 @@
+{
+  "name": "Desi Boys Radio",
+  "short_name": "Desi Boys",
+  "description": "Late night Punjabi, Haryanvi, Desi Hip-Hop & Bollywood web radio powered by the Desi Boys Spotify playlist.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#07090f",
+  "theme_color": "#07090f",
+  "icons": [
+    {
+      "src": "/assets/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
