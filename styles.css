@@ -712,11 +712,14 @@ input:focus-visible,
 
 .yt-stage.is-video {
   position: static;
+  left: auto;
+  top: auto;
   width: 100%;
   height: auto;
   opacity: 1;
   pointer-events: auto;
   z-index: 1;
+  clip-path: none;
 }
 
 .yt-stage.is-video .yt-stage__inner {
