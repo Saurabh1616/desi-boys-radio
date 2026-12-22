@@ -680,17 +680,18 @@ input:focus-visible,
   text-decoration-color: var(--sodium-amber);
 }
 
-/* YouTube Full-Song Stage: subtle ambient host in audio mode, glass card in Video mode */
+/* YouTube Full-Song Stage: cleanly off-screen in audio mode, glass card in Video mode */
 .yt-stage {
   position: fixed;
   width: 220px;
   height: 124px;
-  right: 12px;
-  bottom: 12px;
-  opacity: 0.001;
+  left: -9999px;
+  top: -9999px;
+  opacity: 0;
   pointer-events: none;
   z-index: -1;
   overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .yt-stage__bar {

@@ -29,6 +29,7 @@ const state = {
   ytPendingVideo: null,
   ytAttemptedIds: new Set(),
   ytProgressTimer: null,
+  consecutiveSkips: 0,
   isSeeking: false
 };
 
@@ -310,6 +311,7 @@ function handleYouTubeStateChange(event) {
   if (!YT) return;
 
   if (event.data === YT.PLAYING) {
+    state.consecutiveSkips = 0;
     if (!els.audio.paused) els.audio.pause();
     setPlayingUI(true);
     startProgressPolling();
@@ -356,13 +358,25 @@ async function handleYouTubeError() {
     // proceed to audio fallback
   }
 
-  // 3) Seamless fallback: play Spotify 30s preview or skip cleanly to next song
+  // 3) Seamless fallback: stop YT cleanly, then play Spotify 30s preview or skip (capped)
+  stopProgressPolling();
+  try { state.ytPlayer?.pauseVideo?.(); } catch {}
   if (track.previewUrl) {
     els.audio.src = track.previewUrl;
     els.audio.muted = state.isMuted;
-    els.audio.play().then(() => setPlayingUI(true, 'Preview (30s)')).catch(() => stepTrack(1));
-  } else {
+    els.audio.play().then(() => setPlayingUI(true, 'Preview (30s)')).catch(() => {
+      if (state.consecutiveSkips < 3) {
+        state.consecutiveSkips++;
+        stepTrack(1);
+      } else {
+        setPlayingUI(false);
+      }
+    });
+  } else if (state.consecutiveSkips < 3) {
+    state.consecutiveSkips++;
     stepTrack(1);
+  } else {
+    setPlayingUI(false);
   }
 }
 
@@ -389,11 +403,15 @@ async function playTrackAtIndex(trackIdx, autoplay = true) {
 
   state.currentIdx = trackIdx;
   state.ytAttemptedIds.clear();
+  stopProgressPolling();
   if (!els.audio.paused) els.audio.pause();
   updateTrackMetaUI(track);
   updateProgressUI(0, getTrackDurationSec(track));
 
   if (state.mode === 'spotify') {
+    if (state.ytReady && state.ytPlayer) {
+      try { state.ytPlayer.pauseVideo(); } catch {}
+    }
     if (track.uri) {
       loadSpotifyUri(track.uri, 'track');
     } else {
@@ -432,13 +450,18 @@ async function playTrackAtIndex(trackIdx, autoplay = true) {
     // fallback below
   }
 
-  // Final fallback: preview MP3 or skip
+  // Final fallback: pause YT cleanly, play preview MP3 or skip (capped)
+  stopProgressPolling();
+  try { state.ytPlayer?.pauseVideo?.(); } catch {}
   if (track.previewUrl) {
     els.audio.src = track.previewUrl;
     els.audio.muted = state.isMuted;
     els.audio.play().then(() => setPlayingUI(true, 'Preview (30s)')).catch(() => setPlayingUI(false));
-  } else {
+  } else if (state.consecutiveSkips < 3) {
+    state.consecutiveSkips++;
     stepTrack(1);
+  } else {
+    setPlayingUI(false);
   }
 }
 
@@ -718,7 +741,7 @@ function hydratePlaylist(tracks, meta = {}) {
 
 async function initPlaylistData() {
   try {
-    const res = await fetch('/data/playlist.json');
+    const res = await fetch('/data/playlist.json?v=yt2', { cache: 'no-cache' });
     if (!res.ok) throw new Error('Snapshot missing');
     const data = await res.json();
     hydratePlaylist(data.tracks || [], data);
