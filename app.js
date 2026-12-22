@@ -10,13 +10,12 @@ const SHAYARI_LINES = [
 
 const state = {
   tracks: [],
-  playableIndices: [],
   currentIdx: 0,
   isPlaying: false,
   isShuffle: false,
   isMuted: false,
-  mode: 'preview', // 'preview' | 'spotify'
-  spotifyScope: 'track', // 'track' | 'playlist'
+  mode: 'full', // 'full' (hidden YT audio) | 'video' (visible YT) | 'spotify' (official dark embed)
+  spotifyScope: 'track',
   spotifyLoadedUri: '',
   filter: 'All',
   query: '',
@@ -24,11 +23,15 @@ const state = {
   shayariIdx: 0,
   scene: 'dusk',
   coverImage: 'https://image-cdn-fa.spotifycdn.com/image/ab67706c0000bebb77f0b3183eeb87176390f7c5',
-  saveCount: 564,
-  totalTracks: 180
+  totalTracks: 177,
+  ytPlayer: null,
+  ytReady: false,
+  ytPendingVideo: null,
+  ytAttemptedIds: new Set(),
+  ytProgressTimer: null,
+  isSeeking: false
 };
 
-// Elements
 const els = {
   clock: document.getElementById('liveClock'),
   liveDot: document.getElementById('liveDot'),
@@ -53,8 +56,12 @@ const els = {
   playBtn: document.getElementById('playBtn'),
   nextBtn: document.getElementById('nextBtn'),
   muteBtn: document.getElementById('muteBtn'),
-  modePreviewBtn: document.getElementById('modePreviewBtn'),
+  modeFullBtn: document.getElementById('modeFullBtn'),
+  modeVideoBtn: document.getElementById('modeVideoBtn'),
   modeSpotifyBtn: document.getElementById('modeSpotifyBtn'),
+  ytStage: document.getElementById('ytStage'),
+  ytStageLabel: document.getElementById('ytStageLabel'),
+  ytHideBtn: document.getElementById('ytHideBtn'),
   spotifyDrawer: document.getElementById('spotifyDrawer'),
   spotifyEmbedHost: document.getElementById('spotifyEmbedHost'),
   spotifyScopeBtn: document.getElementById('spotifyScopeBtn'),
@@ -107,6 +114,12 @@ function tagTrack(t) {
   return tags;
 }
 
+function getTrackDurationSec(track) {
+  if (!track) return 0;
+  if (track.youtubeDurSec > 0) return track.youtubeDurSec;
+  return Math.round((track.durationMs || 0) / 1000);
+}
+
 /* -------------------------------------------
    Live Clock
 ------------------------------------------- */
@@ -128,13 +141,11 @@ function setScene(scene, persist = true) {
   els.sceneLayers.forEach((layer) => {
     layer.classList.toggle('is-active', layer.dataset.sceneLayer === scene);
   });
-
   els.sceneBtns.forEach((btn) => {
     const active = btn.dataset.scene === scene;
     btn.classList.toggle('is-active', active);
     btn.setAttribute('aria-pressed', String(active));
   });
-
   els.rainOverlay.classList.toggle('is-active', scene === 'rain');
 
   if (persist) {
@@ -147,32 +158,31 @@ function setScene(scene, persist = true) {
 }
 
 function cycleScene() {
-  const next = SCENES[(SCENES.indexOf(state.scene) + 1) % SCENES.length];
-  setScene(next);
+  setScene(SCENES[(SCENES.indexOf(state.scene) + 1) % SCENES.length]);
 }
 
 /* -------------------------------------------
-   UI Sync for Current Track & Playback State
+   UI Sync
 ------------------------------------------- */
-function setPlayingUI(playing) {
+function setPlayingUI(playing, labelOverride) {
   state.isPlaying = playing;
   els.playBtn.classList.toggle('is-playing', playing);
   els.playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
   els.vinylDisc.classList.toggle('is-spinning', playing);
   els.liveDot.classList.toggle('is-playing', playing);
-  els.statusLabel.textContent = playing ? 'Now playing' : 'Desi Radio';
+  els.statusLabel.textContent = labelOverride || (playing ? 'Now playing' : 'Desi Radio');
 }
 
 function updateProgressUI(currentSec, durationSec) {
-  const safeDur = durationSec > 0 ? durationSec : 30;
+  const safeDur = durationSec > 0 ? durationSec : 1;
   const pct = Math.max(0, Math.min(100, (currentSec / safeDur) * 100));
   els.currentTime.textContent = formatTime(currentSec);
-  els.totalTime.textContent = formatTime(safeDur);
+  els.totalTime.textContent = formatTime(durationSec > 0 ? durationSec : 0);
   els.seekFill.style.width = `${pct}%`;
   els.seekThumb.style.left = `${pct}%`;
   els.seekBar.setAttribute('aria-valuemax', String(Math.floor(safeDur)));
   els.seekBar.setAttribute('aria-valuenow', String(Math.floor(currentSec)));
-  els.seekBar.setAttribute('aria-valuetext', `${formatTime(currentSec)} of ${formatTime(safeDur)}`);
+  els.seekBar.setAttribute('aria-valuetext', `${formatTime(currentSec)} of ${formatTime(durationSec)}`);
 }
 
 function updateTrackMetaUI(track) {
@@ -180,7 +190,18 @@ function updateTrackMetaUI(track) {
   els.trackTitle.textContent = track.title;
   els.trackArtist.textContent = track.artists;
   els.explicitTag.hidden = !track.explicit;
-  els.totalTime.textContent = state.mode === 'spotify' ? formatTime((track.durationMs || 0) / 1000) : '0:30';
+  els.ytStageLabel.textContent = `${track.title} — ${track.artists.split(',')[0]}`;
+
+  const dur = getTrackDurationSec(track);
+  els.totalTime.textContent = formatTime(dur);
+
+  // Use crisp YouTube art if available, else playlist cover art
+  const artUrl = track.youtubeId
+    ? `https://i.ytimg.com/vi/${track.youtubeId}/hqdefault.jpg`
+    : state.coverImage;
+  if (els.coverImg.src !== artUrl) {
+    els.coverImg.src = artUrl;
+  }
 
   if ('mediaSession' in navigator) {
     try {
@@ -188,30 +209,192 @@ function updateTrackMetaUI(track) {
         title: track.title,
         artist: track.artists,
         album: 'Desi Boys',
-        artwork: state.coverImage ? [{ src: state.coverImage, sizes: '640x640', type: 'image/jpeg' }] : []
+        artwork: artUrl ? [{ src: artUrl, sizes: '480x360', type: 'image/jpeg' }] : []
       });
     } catch {
       // ignore unsupported MediaMetadata
     }
   }
 
-  // Highlight active row in list
   els.trackList.querySelectorAll('.track-row').forEach((row) => {
     row.classList.toggle('is-current', Number(row.dataset.idx) === state.currentIdx);
   });
 }
 
 /* -------------------------------------------
-   Quick Radio (HTML5 MP3 Preview Engine)
+   YouTube Full-Song Engine (with auto-fallback)
 ------------------------------------------- */
-function playTrackPreview(trackIdx, autoplay = true) {
+let ytApiLoaded = false;
+
+function initYouTubeAPI() {
+  if (ytApiLoaded) return;
+  ytApiLoaded = true;
+
+  const prev = window.onYouTubeIframeAPIReady;
+  window.onYouTubeIframeAPIReady = () => {
+    if (typeof prev === 'function') prev();
+    createYouTubePlayer();
+  };
+
+  if (!document.querySelector('script[src="https://www.youtube.com/iframe_api"]')) {
+    const tag = document.createElement('script');
+    tag.src = 'https://www.youtube.com/iframe_api';
+    tag.async = true;
+    document.body.appendChild(tag);
+  } else if (window.YT?.Player) {
+    createYouTubePlayer();
+  }
+}
+
+function createYouTubePlayer() {
+  if (state.ytPlayer) return;
+  const firstTrack = state.tracks[state.currentIdx];
+  const initialId = state.ytPendingVideo?.id || firstTrack?.youtubeId || 'N1s-GN1SWqY';
+
+  state.ytPlayer = new window.YT.Player('ytPlayerMount', {
+    videoId: initialId,
+    playerVars: {
+      autoplay: 0,
+      controls: 1,
+      rel: 0,
+      modestbranding: 1,
+      playsinline: 1,
+      origin: window.location.origin
+    },
+    events: {
+      onReady: () => {
+        state.ytReady = true;
+        if (state.isMuted) {
+          try { state.ytPlayer.mute(); } catch {}
+        }
+        if (state.ytPendingVideo) {
+          const { id, autoplay } = state.ytPendingVideo;
+          state.ytPendingVideo = null;
+          if (autoplay) {
+            state.ytPlayer.loadVideoById(id);
+          } else {
+            state.ytPlayer.cueVideoById(id);
+          }
+        }
+      },
+      onStateChange: handleYouTubeStateChange,
+      onError: handleYouTubeError
+    }
+  });
+}
+
+function startProgressPolling() {
+  stopProgressPolling();
+  state.ytProgressTimer = setInterval(() => {
+    if (state.isSeeking || state.mode === 'spotify' || !state.ytReady || !state.ytPlayer) return;
+    try {
+      const cur = state.ytPlayer.getCurrentTime?.() || 0;
+      const dur = state.ytPlayer.getDuration?.() || getTrackDurationSec(state.tracks[state.currentIdx]);
+      if (dur > 0) updateProgressUI(cur, dur);
+    } catch {
+      // ignore player timing errors
+    }
+  }, 300);
+}
+
+function stopProgressPolling() {
+  if (state.ytProgressTimer) {
+    clearInterval(state.ytProgressTimer);
+    state.ytProgressTimer = null;
+  }
+}
+
+function handleYouTubeStateChange(event) {
+  if (state.mode === 'spotify') return;
+  const YT = window.YT?.PlayerState;
+  if (!YT) return;
+
+  if (event.data === YT.PLAYING) {
+    if (!els.audio.paused) els.audio.pause();
+    setPlayingUI(true);
+    startProgressPolling();
+    const dur = state.ytPlayer.getDuration?.() || 0;
+    if (dur > 0) {
+      updateProgressUI(state.ytPlayer.getCurrentTime?.() || 0, dur);
+    }
+  } else if (event.data === YT.PAUSED) {
+    setPlayingUI(false);
+    stopProgressPolling();
+  } else if (event.data === YT.BUFFERING) {
+    setPlayingUI(true, 'Loading…');
+  } else if (event.data === YT.ENDED) {
+    stopProgressPolling();
+    stepTrack(1);
+  }
+}
+
+async function handleYouTubeError() {
+  if (state.mode === 'spotify') return;
+  const track = state.tracks[state.currentIdx];
+  if (!track) return;
+
+  // 1) Try alternate mapped video ID if available and not tried yet
+  if (track.youtubeAltId && !state.ytAttemptedIds.has(track.youtubeAltId)) {
+    state.ytAttemptedIds.add(track.youtubeAltId);
+    loadYouTubeVideoId(track.youtubeAltId, true);
+    return;
+  }
+
+  // 2) Try live dynamic YouTube lookup via serverless API
+  try {
+    const res = await fetch(`/api/youtube?q=${encodeURIComponent(`${track.title} ${track.artists.split(',')[0]}`)}`);
+    if (res.ok) {
+      const found = await res.json();
+      if (found?.youtubeId && !state.ytAttemptedIds.has(found.youtubeId)) {
+        track.youtubeId = found.youtubeId;
+        state.ytAttemptedIds.add(found.youtubeId);
+        loadYouTubeVideoId(found.youtubeId, true);
+        return;
+      }
+    }
+  } catch {
+    // proceed to audio fallback
+  }
+
+  // 3) Seamless fallback: play Spotify 30s preview or skip cleanly to next song
+  if (track.previewUrl) {
+    els.audio.src = track.previewUrl;
+    els.audio.muted = state.isMuted;
+    els.audio.play().then(() => setPlayingUI(true, 'Preview (30s)')).catch(() => stepTrack(1));
+  } else {
+    stepTrack(1);
+  }
+}
+
+function loadYouTubeVideoId(videoId, autoplay = true) {
+  initYouTubeAPI();
+  if (!state.ytReady || !state.ytPlayer) {
+    state.ytPendingVideo = { id: videoId, autoplay };
+    return;
+  }
+  try {
+    if (autoplay) {
+      state.ytPlayer.loadVideoById(videoId);
+    } else {
+      state.ytPlayer.cueVideoById(videoId);
+    }
+  } catch {
+    state.ytPendingVideo = { id: videoId, autoplay };
+  }
+}
+
+async function playTrackAtIndex(trackIdx, autoplay = true) {
   const track = state.tracks[trackIdx];
   if (!track) return;
 
-  // If track lacks direct preview URL, fall back to Spotify or open search
-  if (!track.previewUrl) {
+  state.currentIdx = trackIdx;
+  state.ytAttemptedIds.clear();
+  if (!els.audio.paused) els.audio.pause();
+  updateTrackMetaUI(track);
+  updateProgressUI(0, getTrackDurationSec(track));
+
+  if (state.mode === 'spotify') {
     if (track.uri) {
-      switchMode('spotify');
       loadSpotifyUri(track.uri, 'track');
     } else {
       window.open(
@@ -223,20 +406,39 @@ function playTrackPreview(trackIdx, autoplay = true) {
     return;
   }
 
-  state.currentIdx = trackIdx;
-  updateTrackMetaUI(track);
-  updateProgressUI(0, 30);
-
-  if (els.audio.src !== track.previewUrl) {
-    els.audio.src = track.previewUrl;
+  if (track.youtubeId) {
+    state.ytAttemptedIds.add(track.youtubeId);
+    if (autoplay) setPlayingUI(true, 'Loading…');
+    loadYouTubeVideoId(track.youtubeId, autoplay);
+    return;
   }
-  els.audio.muted = state.isMuted;
 
-  if (autoplay) {
-    els.audio
-      .play()
-      .then(() => setPlayingUI(true))
-      .catch(() => setPlayingUI(false));
+  // Dynamic YouTube lookup for unmapped or newly added Spotify tracks
+  setPlayingUI(true, 'Finding song…');
+  try {
+    const res = await fetch(`/api/youtube?q=${encodeURIComponent(`${track.title} ${track.artists.split(',')[0]}`)}`);
+    if (res.ok) {
+      const found = await res.json();
+      if (found?.youtubeId) {
+        track.youtubeId = found.youtubeId;
+        track.youtubeDurSec = found.durSec || track.youtubeDurSec;
+        state.ytAttemptedIds.add(found.youtubeId);
+        updateTrackMetaUI(track);
+        loadYouTubeVideoId(found.youtubeId, autoplay);
+        return;
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  // Final fallback: preview MP3 or skip
+  if (track.previewUrl) {
+    els.audio.src = track.previewUrl;
+    els.audio.muted = state.isMuted;
+    els.audio.play().then(() => setPlayingUI(true, 'Preview (30s)')).catch(() => setPlayingUI(false));
+  } else {
+    stepTrack(1);
   }
 }
 
@@ -266,57 +468,67 @@ function loadSpotifyUri(uri, scope = 'track') {
 }
 
 /* -------------------------------------------
-   Mode Switch (Quick Radio vs Spotify Full)
+   Mode Switch: Full song | Video | Spotify
 ------------------------------------------- */
 function switchMode(mode) {
   state.mode = mode;
-  const isSpotify = mode === 'spotify';
 
-  els.modePreviewBtn.classList.toggle('is-active', !isSpotify);
-  els.modePreviewBtn.setAttribute('aria-selected', String(!isSpotify));
-  els.modeSpotifyBtn.classList.toggle('is-active', isSpotify);
-  els.modeSpotifyBtn.setAttribute('aria-selected', String(isSpotify));
+  els.modeFullBtn.classList.toggle('is-active', mode === 'full');
+  els.modeFullBtn.setAttribute('aria-selected', String(mode === 'full'));
+  els.modeVideoBtn.classList.toggle('is-active', mode === 'video');
+  els.modeVideoBtn.setAttribute('aria-selected', String(mode === 'video'));
+  els.modeSpotifyBtn.classList.toggle('is-active', mode === 'spotify');
+  els.modeSpotifyBtn.setAttribute('aria-selected', String(mode === 'spotify'));
 
-  if (isSpotify) {
-    // Pause HTML5 audio cleanly
+  // Toggle video visibility
+  const showVideo = mode === 'video';
+  els.ytStage.classList.toggle('is-video', showVideo);
+  els.ytStage.setAttribute('aria-hidden', String(!showVideo));
+
+  if (mode === 'spotify') {
+    stopProgressPolling();
     if (!els.audio.paused) els.audio.pause();
+    if (state.ytReady && state.ytPlayer) {
+      try { state.ytPlayer.pauseVideo(); } catch {}
+    }
     setPlayingUI(false);
-
     const track = state.tracks[state.currentIdx];
     const targetUri =
       state.spotifyScope === 'playlist'
         ? `spotify:playlist:${PLAYLIST_ID}`
         : track?.uri || `spotify:playlist:${PLAYLIST_ID}`;
-    const targetScope = targetUri.includes(':playlist:') ? 'playlist' : 'track';
-    loadSpotifyUri(targetUri, targetScope);
-  } else {
-    els.spotifyDrawer.classList.remove('is-open');
-    els.spotifyDrawer.setAttribute('aria-hidden', 'true');
-    // Unmount iframe after drawer collapses so background audio stops cleanly
-    setTimeout(() => {
-      if (state.mode !== 'spotify') {
-        els.spotifyEmbedHost.innerHTML = '';
-        state.spotifyLoadedUri = '';
-      }
-    }, 280);
-    setPlayingUI(false);
-    const track = state.tracks[state.currentIdx];
-    if (track) {
-      updateTrackMetaUI(track);
-      updateProgressUI(els.audio.currentTime || 0, els.audio.duration || 30);
-    }
+    loadSpotifyUri(targetUri, targetUri.includes(':playlist:') ? 'playlist' : 'track');
+    return;
   }
+
+  // Closing Spotify drawer when returning to Full song or Video mode
+  els.spotifyDrawer.classList.remove('is-open');
+  els.spotifyDrawer.setAttribute('aria-hidden', 'true');
+  setTimeout(() => {
+    if (state.mode !== 'spotify') {
+      els.spotifyEmbedHost.innerHTML = '';
+      state.spotifyLoadedUri = '';
+    }
+  }, 280);
+
+  initYouTubeAPI();
+  const track = state.tracks[state.currentIdx];
+  if (track) updateTrackMetaUI(track);
 }
 
 /* -------------------------------------------
    Transport Controls
 ------------------------------------------- */
-function getNextIndex(direction = 1) {
-  const pool =
-    state.mode === 'spotify'
-      ? state.tracks.map((t, idx) => (t.uri ? idx : -1)).filter((i) => i >= 0)
-      : state.playableIndices;
+function getPlayablePool() {
+  if (state.mode === 'spotify') {
+    return state.tracks.map((t, i) => (t.uri ? i : -1)).filter((i) => i >= 0);
+  }
+  const ytPool = state.tracks.map((t, i) => (t.youtubeId ? i : -1)).filter((i) => i >= 0);
+  return ytPool.length ? ytPool : state.tracks.map((_, i) => i);
+}
 
+function getNextIndex(direction = 1) {
+  const pool = getPlayablePool();
   if (!pool.length) return 0;
 
   if (state.isShuffle && pool.length > 1) {
@@ -329,8 +541,7 @@ function getNextIndex(direction = 1) {
 
   const pos = pool.indexOf(state.currentIdx);
   if (pos === -1) return pool[0];
-  const nextPos = (pos + direction + pool.length) % pool.length;
-  return pool[nextPos];
+  return pool[(pos + direction + pool.length) % pool.length];
 }
 
 function togglePlay() {
@@ -342,36 +553,42 @@ function togglePlay() {
   }
 
   if (!state.tracks.length) return;
-  if (els.audio.paused) {
-    const track = state.tracks[state.currentIdx];
-    if (!els.audio.src && track?.previewUrl) {
-      els.audio.src = track.previewUrl;
-    }
-    els.audio
-      .play()
-      .then(() => setPlayingUI(true))
-      .catch(() => setPlayingUI(false));
-  } else {
+
+  // If HTML5 fallback audio is active
+  if (els.audio.src && !els.audio.paused) {
     els.audio.pause();
     setPlayingUI(false);
+    return;
+  }
+
+  if (!state.ytReady || !state.ytPlayer) {
+    playTrackAtIndex(state.currentIdx, true);
+    return;
+  }
+
+  try {
+    const ytState = state.ytPlayer.getPlayerState?.();
+    if (ytState === window.YT.PlayerState.PLAYING || ytState === window.YT.PlayerState.BUFFERING) {
+      state.ytPlayer.pauseVideo();
+      setPlayingUI(false);
+    } else {
+      const currentVid = state.ytPlayer.getVideoData?.()?.video_id;
+      const track = state.tracks[state.currentIdx];
+      if (!currentVid || (track?.youtubeId && currentVid !== track.youtubeId && currentVid !== track.youtubeAltId)) {
+        playTrackAtIndex(state.currentIdx, true);
+      } else {
+        state.ytPlayer.playVideo();
+        setPlayingUI(true);
+      }
+    }
+  } catch {
+    playTrackAtIndex(state.currentIdx, true);
   }
 }
 
 function stepTrack(direction) {
   const nextIdx = getNextIndex(direction);
-  const track = state.tracks[nextIdx];
-  if (!track) return;
-
-  state.currentIdx = nextIdx;
-  updateTrackMetaUI(track);
-
-  if (state.mode === 'spotify') {
-    if (track.uri) {
-      loadSpotifyUri(track.uri, 'track');
-    }
-  } else {
-    playTrackPreview(nextIdx, true);
-  }
+  playTrackAtIndex(nextIdx, true);
 }
 
 function toggleShuffle() {
@@ -383,6 +600,12 @@ function toggleShuffle() {
 function toggleMute() {
   state.isMuted = !state.isMuted;
   els.audio.muted = state.isMuted;
+  if (state.ytReady && state.ytPlayer) {
+    try {
+      if (state.isMuted) state.ytPlayer.mute();
+      else state.ytPlayer.unMute();
+    } catch {}
+  }
   els.muteBtn.classList.toggle('is-muted', state.isMuted);
   els.muteBtn.setAttribute('aria-pressed', String(state.isMuted));
 }
@@ -394,9 +617,21 @@ function seekToFraction(fraction) {
     return;
   }
 
-  const dur = els.audio.duration || 30;
-  els.audio.currentTime = clamped * dur;
-  updateProgressUI(clamped * dur, dur);
+  if (els.audio.src && !els.audio.paused) {
+    const dur = els.audio.duration || 30;
+    els.audio.currentTime = clamped * dur;
+    updateProgressUI(clamped * dur, dur);
+    return;
+  }
+
+  if (state.ytReady && state.ytPlayer) {
+    const dur = state.ytPlayer.getDuration?.() || getTrackDurationSec(state.tracks[state.currentIdx]);
+    if (dur > 0) {
+      const target = clamped * dur;
+      state.ytPlayer.seekTo(target, true);
+      updateProgressUI(target, dur);
+    }
+  }
 }
 
 /* -------------------------------------------
@@ -428,8 +663,8 @@ function renderTrackList() {
   els.trackList.innerHTML = visible
     .map(({ track, idx }) => {
       const isCurrent = idx === state.currentIdx;
-      const badge = track.previewUrl
-        ? '<span class="track-row__badge track-row__badge--live">Playable</span>'
+      const badge = track.youtubeId
+        ? '<span class="track-row__badge track-row__badge--live">Full</span>'
         : '<span class="track-row__badge">Spotify</span>';
       const exp = track.explicit ? '<span class="explicit-tag">E</span>' : '';
       return `
@@ -443,7 +678,7 @@ function renderTrackList() {
             <span class="track-row__artist">${escapeHtml(track.artists)}</span>
           </span>
           ${badge}
-          <span class="track-row__dur">${formatTime((track.durationMs || 0) / 1000)}</span>
+          <span class="track-row__dur">${formatTime(getTrackDurationSec(track))}</span>
         </button>
       `;
     })
@@ -456,12 +691,11 @@ function renderTrackList() {
   } else {
     els.showMoreBtn.hidden = true;
   }
-
   els.trackCountLabel.textContent = `Showing ${visible.length} of ${matches.length} songs`;
 }
 
 /* -------------------------------------------
-   Load Playlist Snapshot + Optional Live Sync
+   Load Playlist Snapshot + Live Spotify Sync
 ------------------------------------------- */
 function hydratePlaylist(tracks, meta = {}) {
   state.tracks = tracks.map((t, i) => ({
@@ -469,26 +703,17 @@ function hydratePlaylist(tracks, meta = {}) {
     index: t.index || i + 1,
     tags: t.tags?.length ? t.tags : tagTrack(t)
   }));
-  state.playableIndices = state.tracks
-    .map((t, idx) => (t.previewUrl ? idx : -1))
-    .filter((i) => i >= 0);
+  if (meta.coverImage) state.coverImage = meta.coverImage;
+  state.totalTracks = state.tracks.length;
 
-  if (meta.coverImage) {
-    state.coverImage = meta.coverImage;
-    els.coverImg.src = meta.coverImage;
-  }
-  if (meta.totalTracks) {
-    state.totalTracks = meta.totalTracks;
-  }
+  els.dockMeta.textContent = `Curated by ${meta.owner || 'Siuuuuyash'} · ${state.tracks.length} full songs · ~9 hrs`;
 
-  els.dockMeta.textContent = `Curated by ${meta.owner || 'Siuuuuyash'} · ${state.tracks.length} songs · ~9 hrs`;
-
-  const firstIdx = state.playableIndices[0] ?? 0;
-  if (!els.audio.src && !state.isPlaying) {
-    state.currentIdx = firstIdx;
-    updateTrackMetaUI(state.tracks[firstIdx]);
-  }
+  const firstIdx = state.tracks.findIndex((t) => Boolean(t.youtubeId));
+  state.currentIdx = firstIdx >= 0 ? firstIdx : 0;
+  updateTrackMetaUI(state.tracks[state.currentIdx]);
+  updateProgressUI(0, getTrackDurationSec(state.tracks[state.currentIdx]));
   renderTrackList();
+  initYouTubeAPI();
 }
 
 async function initPlaylistData() {
@@ -498,34 +723,23 @@ async function initPlaylistData() {
     const data = await res.json();
     hydratePlaylist(data.tracks || [], data);
 
-    // Background live refresh from Vercel serverless endpoint (updates newly added Spotify songs)
+    // Background live sync from Vercel serverless Spotify endpoint (keeps playlist fresh)
     fetch('/api/playlist')
       .then((r) => (r.ok ? r.json() : null))
       .then((live) => {
         if (!live?.tracks?.length) return;
-        const knownUris = new Set(state.tracks.map((t) => t.uri).filter(Boolean));
-        const liveFresh = live.tracks.map((lt) => {
-          const prev = state.tracks.find((st) => st.uri && st.uri === lt.uri);
-          return {
-            ...prev,
-            ...lt,
-            tags: tagTrack(lt)
-          };
+        const byUri = new Map(state.tracks.filter((t) => t.uri).map((t) => [t.uri, t]));
+        const hasNew = live.tracks.some((lt) => lt.uri && !byUri.has(lt.uri));
+        if (!hasNew) return;
+        const mergedTop = live.tracks.map((lt) => {
+          const prev = byUri.get(lt.uri);
+          return { ...prev, ...lt, tags: tagTrack(lt) };
         });
         const tail = state.tracks.filter((t) => !t.uri);
-        const merged = [...liveFresh, ...tail];
-        const hasNew = live.tracks.some((t) => t.uri && !knownUris.has(t.uri));
-        if (hasNew || !state.isPlaying) {
-          state.tracks = merged;
-          state.playableIndices = state.tracks
-            .map((t, idx) => (t.previewUrl ? idx : -1))
-            .filter((i) => i >= 0);
-          renderTrackList();
-        }
+        state.tracks = [...mergedTop, ...tail];
+        renderTrackList();
       })
-      .catch(() => {
-        // Offline or local static server without /api/playlist — snapshot works cleanly
-      });
+      .catch(() => {});
   } catch (err) {
     console.error('Failed to load playlist:', err);
     els.trackList.innerHTML = `<p class="tracklist__empty">Could not load track list. <a href="${PLAYLIST_URL}" target="_blank" rel="noopener noreferrer">Open Desi Boys on Spotify</a>.</p>`;
@@ -536,112 +750,77 @@ async function initPlaylistData() {
    Event Listeners
 ------------------------------------------- */
 function bindEvents() {
-  // Scene switcher
-  els.sceneBtns.forEach((btn) => {
-    btn.addEventListener('click', () => setScene(btn.dataset.scene));
-  });
+  els.sceneBtns.forEach((btn) => btn.addEventListener('click', () => setScene(btn.dataset.scene)));
 
-  // Shayari cycle
   els.shayariBtn.addEventListener('click', () => {
     state.shayariIdx = (state.shayariIdx + 1) % SHAYARI_LINES.length;
     els.shayariText.textContent = SHAYARI_LINES[state.shayariIdx];
   });
 
-  // Transport controls
   els.playBtn.addEventListener('click', togglePlay);
   els.prevBtn.addEventListener('click', () => stepTrack(-1));
   els.nextBtn.addEventListener('click', () => stepTrack(1));
   els.shuffleBtn.addEventListener('click', toggleShuffle);
   els.muteBtn.addEventListener('click', toggleMute);
 
-  // Mode toggle
-  els.modePreviewBtn.addEventListener('click', () => switchMode('preview'));
+  els.modeFullBtn.addEventListener('click', () => switchMode('full'));
+  els.modeVideoBtn.addEventListener('click', () => switchMode('video'));
   els.modeSpotifyBtn.addEventListener('click', () => switchMode('spotify'));
-  els.spotifyCloseBtn.addEventListener('click', () => switchMode('preview'));
+  els.ytHideBtn.addEventListener('click', () => switchMode('full'));
+  els.spotifyCloseBtn.addEventListener('click', () => switchMode('full'));
+
   els.spotifyScopeBtn.addEventListener('click', () => {
     const nextScope = state.spotifyScope === 'playlist' ? 'track' : 'playlist';
     const track = state.tracks[state.currentIdx];
-    const uri =
-      nextScope === 'playlist'
-        ? `spotify:playlist:${PLAYLIST_ID}`
-        : track?.uri || `spotify:playlist:${PLAYLIST_ID}`;
+    const uri = nextScope === 'playlist' ? `spotify:playlist:${PLAYLIST_ID}` : track?.uri || `spotify:playlist:${PLAYLIST_ID}`;
     loadSpotifyUri(uri, nextScope);
   });
 
-  // Audio events (Quick Radio)
+  // Fallback HTML5 audio listeners (only used if YouTube ever fails)
   els.audio.addEventListener('timeupdate', () => {
-    if (state.mode !== 'preview') return;
+    if (els.audio.paused) return;
     updateProgressUI(els.audio.currentTime || 0, els.audio.duration || 30);
   });
-  els.audio.addEventListener('ended', () => {
-    if (state.mode !== 'preview') return;
-    stepTrack(1);
-  });
-  els.audio.addEventListener('error', () => {
-    if (state.mode !== 'preview' || !state.isPlaying) return;
-    stepTrack(1);
-  });
+  els.audio.addEventListener('ended', () => stepTrack(1));
 
-  // Seek bar click / drag / keyboard
-  let isSeeking = false;
+  // Seek bar
   const handleSeekPointer = (e) => {
     const rect = els.seekBar.getBoundingClientRect();
-    const frac = (e.clientX - rect.left) / rect.width;
-    seekToFraction(frac);
+    seekToFraction((e.clientX - rect.left) / rect.width);
   };
   els.seekBar.addEventListener('pointerdown', (e) => {
-    isSeeking = true;
+    state.isSeeking = true;
     els.seekBar.setPointerCapture(e.pointerId);
     handleSeekPointer(e);
   });
   els.seekBar.addEventListener('pointermove', (e) => {
-    if (isSeeking) handleSeekPointer(e);
+    if (state.isSeeking) handleSeekPointer(e);
   });
   els.seekBar.addEventListener('pointerup', () => {
-    isSeeking = false;
+    state.isSeeking = false;
   });
   els.seekBar.addEventListener('keydown', (e) => {
-    const dur = state.mode === 'spotify' ? (state.tracks[state.currentIdx]?.durationMs || 0) / 1000 : els.audio.duration || 30;
-    const cur = state.mode === 'spotify' ? Number(els.seekBar.getAttribute('aria-valuenow')) : els.audio.currentTime || 0;
+    const dur = Number(els.seekBar.getAttribute('aria-valuemax')) || 180;
+    const cur = Number(els.seekBar.getAttribute('aria-valuenow')) || 0;
     if (e.key === 'ArrowRight') {
       e.preventDefault();
-      seekToFraction((cur + 5) / (dur || 30));
+      seekToFraction((cur + 5) / dur);
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      seekToFraction((cur - 5) / (dur || 30));
+      seekToFraction((cur - 5) / dur);
     }
   });
 
-  // Track list click
+  // Track list clicks
   els.trackList.addEventListener('click', (e) => {
     const row = e.target.closest('.track-row');
     if (!row) return;
     const idx = Number(row.dataset.idx);
-    const track = state.tracks[idx];
-    if (!track) return;
-
-    if (state.mode === 'spotify') {
-      state.currentIdx = idx;
-      updateTrackMetaUI(track);
-      if (track.uri) {
-        loadSpotifyUri(track.uri, 'track');
-      } else {
-        window.open(
-          `https://open.spotify.com/search/${encodeURIComponent(`${track.title} ${track.artists.split(',')[0]}`)}`,
-          '_blank',
-          'noopener,noreferrer'
-        );
-      }
-    } else {
-      playTrackPreview(idx, true);
-    }
-
-    if (window.scrollY > 360) {
-      window.scrollTo({ top: 0, behavior: 'smooth' });
-    }
+    playTrackAtIndex(idx, true);
+    if (window.scrollY > 360) window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
-  // Search + filter
+  // Search & filters
   els.searchInput.addEventListener('input', (e) => {
     state.query = e.target.value;
     renderTrackList();
@@ -671,7 +850,6 @@ function bindEvents() {
       if (e.key === 'Escape') e.target.blur();
       return;
     }
-
     if (e.key === ' ') {
       e.preventDefault();
       togglePlay();
@@ -692,28 +870,20 @@ function bindEvents() {
     }
   });
 
-  // Media Session controls (lock screen / hardware keys)
   if ('mediaSession' in navigator) {
     try {
       navigator.mediaSession.setActionHandler('play', () => togglePlay());
       navigator.mediaSession.setActionHandler('pause', () => togglePlay());
       navigator.mediaSession.setActionHandler('previoustrack', () => stepTrack(-1));
       navigator.mediaSession.setActionHandler('nexttrack', () => stepTrack(1));
-    } catch {
-      // ignore unsupported handlers
-    }
+    } catch {}
   }
 }
 
-/* -------------------------------------------
-   Boot
-------------------------------------------- */
 try {
   const savedScene = localStorage.getItem('desi-boys-scene');
   if (savedScene && SCENES.includes(savedScene)) setScene(savedScene, false);
-} catch {
-  // ignore
-}
+} catch {}
 
 updateClock();
 setInterval(updateClock, 15000);

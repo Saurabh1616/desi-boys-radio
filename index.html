@@ -110,10 +110,10 @@
           },
           {
             "@type": "Question",
-            "name": "How do I play full songs from the Desi Boys Spotify playlist?",
+            "name": "How do I play full songs from the Desi Boys playlist?",
             "acceptedAnswer": {
               "@type": "Answer",
-              "text": "Quick Radio plays instant song previews with zero login required. Toggle Spotify Full right under the player dock to open the official Spotify embed and listen to full-length songs when signed into Spotify."
+              "text": "Full-length songs play right inside the vinyl player dock with zero login required. You can also toggle Video to watch the music video or switch to Spotify to open the official dark Spotify embed."
             }
           },
           {
@@ -225,7 +225,7 @@
               tabindex="0"
               aria-label="Seek track position"
               aria-valuemin="0"
-              aria-valuemax="30"
+              aria-valuemax="389"
               aria-valuenow="0"
               aria-valuetext="0:00"
             >
@@ -234,7 +234,7 @@
                 <div class="seek__thumb" id="seekThumb"></div>
               </div>
             </div>
-            <span class="time" id="totalTime">0:30</span>
+            <span class="time" id="totalTime">6:29</span>
           </div>
         </div>
 
@@ -300,10 +300,19 @@
             type="button"
             role="tab"
             class="mode-toggle__btn is-active"
-            id="modePreviewBtn"
+            id="modeFullBtn"
             aria-selected="true"
           >
-            Quick radio
+            Full song
+          </button>
+          <button
+            type="button"
+            role="tab"
+            class="mode-toggle__btn"
+            id="modeVideoBtn"
+            aria-selected="false"
+          >
+            Video
           </button>
           <button
             type="button"
@@ -312,11 +321,24 @@
             id="modeSpotifyBtn"
             aria-selected="false"
           >
-            Spotify full player
+            Spotify
           </button>
         </div>
 
         <a href="#tracks" class="dock__link">Browse tracks</a>
+      </div>
+
+      <!-- YouTube full-song host (ambient invisible audio when in Full song mode, visible glass card when in Video mode) -->
+      <div class="yt-stage" id="ytStage" aria-hidden="true">
+        <div class="yt-stage__inner">
+          <div class="yt-stage__bar">
+            <span class="yt-stage__label" id="ytStageLabel">Playing full song</span>
+            <button type="button" class="text-btn" id="ytHideBtn">Hide video</button>
+          </div>
+          <div class="yt-stage__frame">
+            <div id="ytPlayerMount"></div>
+          </div>
+        </div>
       </div>
 
       <!-- Official Spotify Embed Drawer (for full-song playback when logged into Spotify) -->
@@ -404,8 +426,8 @@
           <p>Switch between a twilight SUV highway overlook, a warm golden-hour roadside dhaba, and a monsoon-lit city flyover while the music keeps rolling.</p>
         </article>
         <article class="info-card">
-          <h3>Instant preview or full songs</h3>
-          <p>Hit play for instant Quick Radio with zero signup, or open the built-in Spotify full player to stream every track end to end with your Spotify account.</p>
+          <h3>Full songs, zero login</h3>
+          <p>Every song from the Desi Boys playlist streams end to end right inside the spinning vinyl dock—no account signup required, just press play.</p>
         </article>
         <article class="info-card">
           <h3>Auto-synced with Spotify</h3>
@@ -421,7 +443,7 @@
         </article>
         <article class="info-card">
           <h4>How do I listen to full-length songs?</h4>
-          <p>Select <strong>Spotify full player</strong> beneath the vinyl dock. If you are logged into Spotify in your browser, Spotify streams the complete songs directly in place.</p>
+          <p>Hit <strong>Play</strong> on the vinyl dock or click any track below—full-length audio plays automatically. Toggle <strong>Video</strong> to watch, or <strong>Spotify</strong> for the official embed.</p>
         </article>
         <article class="info-card">
           <h4>Which keyboard shortcuts work?</h4>
@@ -440,7 +462,7 @@
       <p class="footer__meta">
         <span>Made for late-night drives</span>
         <span aria-hidden="true">·</span>
-        <span>Music streamed via Spotify</span>
+        <span>Playlist synced from Spotify</span>
       </p>
     </footer>
   </div>
