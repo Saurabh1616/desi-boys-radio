@@ -1,0 +1,7 @@
+# Desi Boys Radio
+
+> A web player for the Desi Boys playlist: Punjabi, Haryanvi, Desi hip-hop and Bollywood songs over Indian highway scenes. Free, no account.
+
+- [Player](https://desi-boys-radio.vercel.app/)
+- [Track list (JSON)](https://desi-boys-radio.vercel.app/data/playlist.json)
+- [Source code](https://github.com/Saurabh1616/desi-boys-radio)
